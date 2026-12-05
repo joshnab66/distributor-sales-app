@@ -1,0 +1,181 @@
+
+
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>Distributor Sales Summary</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <style>
+    body { font-family: Arial, sans-serif; background: #f4f6f8; margin: 0; padding: 30px; }
+    h1 { color: #1f3b57; }
+    h2 { color: #1f3b57; margin-top: 40px; }
+    .controls { margin-bottom: 25px; }
+    input, button { font-size: 16px; padding: 8px 12px; }
+    button { background: #1f3b57; color: white; border: none; border-radius: 4px; cursor: pointer; }
+    .cards { display: flex; gap: 20px; flex-wrap: wrap; }
+    .card { background: white; padding: 20px; border-radius: 8px; min-width: 220px; box-shadow: 0 1px 4px rgba(0,0,0,0.1); }
+    .card h3 { margin: 0 0 10px; font-size: 14px; color: #666; }
+    .card p { margin: 0; font-size: 22px; font-weight: bold; color: #1f3b57; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+    .chart-box { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 1px 4px rgba(0,0,0,0.1); }
+    .wide { grid-column: 1 / -1; }
+    #error { color: red; }
+  </style>
+</head>
+<body>
+  <h1>Monthly Sales Summary</h1>
+
+  <div class="controls">
+    <input type="month" id="month" value="2026-05">
+    <button onclick="loadSummary(); loadLoss();">Show</button>
+  </div>
+
+  <p id="error"></p>
+
+  <div class="cards">
+    <div class="card"><h3>Total Sales</h3><p id="sales">-</p></div>
+    <div class="card"><h3>Total Returns</h3><p id="returns">-</p></div>
+    <div class="card"><h3>Net Revenue</h3><p id="net">-</p></div>
+  </div>
+
+  <h2>Where is the loss?</h2>
+
+  <div class="grid">
+    <div class="chart-box wide"><canvas id="routeChart" height="110"></canvas></div>
+    <div class="chart-box"><canvas id="mixChart"></canvas></div>
+    <div class="chart-box"><canvas id="pctChart"></canvas></div>
+    <div class="chart-box wide"><canvas id="productChart" height="120"></canvas></div>
+  </div>
+
+  <script>
+    let routeChart, mixChart, pctChart, productChart;
+
+    function formatRupees(amount) {
+      return "₹ " + amount.toLocaleString("en-IN", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+      });
+    }
+
+    async function loadSummary() {
+      const month = document.getElementById("month").value;
+      document.getElementById("error").textContent = "";
+      try {
+        const response = await fetch(`/reports/monthly-summary?month=${month}`);
+        if (!response.ok) throw new Error("Server returned " + response.status);
+        const data = await response.json();
+        document.getElementById("sales").textContent = formatRupees(data.total_sales);
+        document.getElementById("returns").textContent = formatRupees(data.total_returns);
+        document.getElementById("net").textContent = formatRupees(data.net_revenue);
+      } catch (err) {
+        document.getElementById("error").textContent = "Could not load data: " + err.message;
+      }
+    }
+
+    async function loadLoss() {
+      const month = document.getElementById("month").value;
+      try {
+        const [routes, products] = await Promise.all([
+          fetch(`/reports/loss-by-route?month=${month}`).then(r => r.json()),
+          fetch(`/reports/loss-by-product?month=${month}`).then(r => r.json())
+        ]);
+
+        const labels = routes.map(r => r.route);
+
+        // 1. Loss by route, stacked by type
+        if (routeChart) routeChart.destroy();
+        routeChart = new Chart(document.getElementById("routeChart"), {
+          type: "bar",
+          data: {
+            labels: labels,
+            datasets: [
+              { label: "Returns", data: routes.map(r => r.returns), backgroundColor: "#d9534f" },
+              { label: "Scheme discount", data: routes.map(r => r.scheme_discount), backgroundColor: "#f0ad4e" },
+              { label: "Free goods", data: routes.map(r => r.free_goods), backgroundColor: "#5bc0de" }
+            ]
+          },
+          options: {
+            plugins: { title: { display: true, text: "Loss by route (₹)" } },
+            scales: { x: { stacked: true }, y: { stacked: true } }
+          }
+        });
+
+        // 2. What makes up the total loss
+        const totals = ["returns", "scheme_discount", "free_goods"].map(
+          k => routes.reduce((sum, r) => sum + r[k], 0)
+        );
+        if (mixChart) mixChart.destroy();
+        mixChart = new Chart(document.getElementById("mixChart"), {
+          type: "doughnut",
+          data: {
+            labels: ["Returns", "Scheme discount", "Free goods"],
+            datasets: [{ data: totals, backgroundColor: ["#d9534f", "#f0ad4e", "#5bc0de"] }]
+          },
+          options: { plugins: { title: { display: true, text: "What makes up the loss" } } }
+        });
+
+        // 3. Loss as % of gross sales, by route
+        if (pctChart) pctChart.destroy();
+        pctChart = new Chart(document.getElementById("pctChart"), {
+          type: "bar",
+          data: {
+            labels: labels,
+            datasets: [{ label: "Loss %", data: routes.map(r => r.loss_pct), backgroundColor: "#1f3b57" }]
+          },
+          options: { plugins: { title: { display: true, text: "Loss as % of gross sales, by route" } } }
+        });
+
+        // 4. Top 10 products by loss
+        const top = products.slice(0, 10);
+        if (productChart) productChart.destroy();
+        productChart = new Chart(document.getElementById("productChart"), {
+          type: "bar",
+          data: {
+            labels: top.map(p => p.product),
+            datasets: [{ label: "Total loss (₹)", data: top.map(p => p.total_loss), backgroundColor: "#d9534f" }]
+          },
+          options: {
+            indexAxis: "y",
+            plugins: { title: { display: true, text: "Top 10 products by loss" } }
+          }
+        });
+      } catch (err) {
+        document.getElementById("error").textContent = "Could not load loss data: " + err.message;
+      }
+    }
+
+    loadSummary();
+    loadLoss();
+  </script>
+  <h2>Ask a question</h2>
+  <div class="chart-box">
+    <div style="display:flex; gap:10px; margin-bottom:12px;">
+      <input id="question" type="text" placeholder="e.g. Which route loses the most money?" style="flex:1;">
+      <button onclick="askAI()">Ask</button>
+    </div>
+    <p id="answer" style="white-space:pre-wrap; color:#1f3b57;"></p>
+  </div>
+
+  <script>
+    async function askAI() {
+      const question = document.getElementById("question").value.trim();
+      const month = document.getElementById("month").value;
+      const answerBox = document.getElementById("answer");
+      if (!question) return;
+      answerBox.textContent = "Thinking...";
+      try {
+        const r = await fetch("/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ question: question, month: month })
+        });
+        const data = await r.json();
+        answerBox.textContent = data.answer;
+      } catch (err) {
+        answerBox.textContent = "Could not get an answer: " + err.message;
+      }
+    }
+  </script>
+</body>
+</html>
